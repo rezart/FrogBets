@@ -19,6 +19,9 @@ public class BetService : IBetService
     /// <inheritdoc/>
     public async Task<Guid> CreateBetAsync(Guid creatorId, Guid marketId, string creatorOption, decimal amount)
     {
+        if (amount <= 0)
+            throw new InvalidOperationException("AMOUNT_NOT_POSITIVE");
+
         // Use a Serializable transaction to prevent TOCTOU race on duplicate-bet check + balance reservation
         await using var tx = await _db.Database.BeginTransactionAsync(
             System.Data.IsolationLevel.Serializable);
@@ -107,8 +110,15 @@ public class BetService : IBetService
         // Determine the opposite option for the coverer
         var covererOption = GetOppositeOption(bet.Market.Type, bet.CreatorOption);
 
-        // Reserve coverer's balance — throws INSUFFICIENT_BALANCE if not enough
-        await _balanceService.ReserveBalanceAsync(coverId, bet.Amount);
+        // Reserve coverer's balance inline (avoiding nested transaction)
+        var coverer = await _db.Users.FirstOrDefaultAsync(u => u.Id == coverId)
+            ?? throw new KeyNotFoundException($"User {coverId} not found.");
+
+        if (coverer.VirtualBalance < bet.Amount)
+            throw new InvalidOperationException("INSUFFICIENT_BALANCE");
+
+        coverer.VirtualBalance -= bet.Amount;
+        coverer.ReservedBalance += bet.Amount;
 
         // Update bet to Active
         bet.CoveredById  = coverId;
@@ -133,6 +143,10 @@ public class BetService : IBetService
     /// <inheritdoc/>
     public async Task CancelBetAsync(Guid requesterId, Guid betId)
     {
+        // Use a Serializable transaction to guard against concurrent cancel + cover race
+        await using var tx = await _db.Database.BeginTransactionAsync(
+            System.Data.IsolationLevel.Serializable);
+
         var bet = await _db.Bets.FindAsync(betId)
             ?? throw new KeyNotFoundException($"Bet {betId} not found.");
 
@@ -144,11 +158,16 @@ public class BetService : IBetService
         if (bet.Status != BetStatus.Pending)
             throw new InvalidOperationException("CANNOT_CANCEL_ACTIVE_BET");
 
-        // Release the reserved balance back to the creator
-        await _balanceService.ReleaseBalanceAsync(requesterId, bet.Amount);
+        // Release reserved balance back to the creator inline (avoiding nested transaction)
+        var user = await _db.Users.FirstOrDefaultAsync(u => u.Id == requesterId)
+            ?? throw new KeyNotFoundException($"User {requesterId} not found.");
+
+        user.ReservedBalance -= bet.Amount;
+        user.VirtualBalance += bet.Amount;
 
         bet.Status = BetStatus.Cancelled;
         await _db.SaveChangesAsync();
+        await tx.CommitAsync();
     }
 
     // ── helpers ───────────────────────────────────────────────────────────────

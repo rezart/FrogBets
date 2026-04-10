@@ -28,6 +28,10 @@ public class SettlementService : ISettlementService
             .FirstOrDefaultAsync(m => m.Id == marketId)
             ?? throw new KeyNotFoundException($"Market {marketId} not found.");
 
+        // Idempotency guard — skip if already settled or voided
+        if (market.Status is MarketStatus.Settled or MarketStatus.Voided)
+            return;
+
         var activeBets = await _db.Bets
             .Where(b => b.MarketId == marketId && b.Status == BetStatus.Active)
             .ToListAsync();
@@ -86,6 +90,11 @@ public class SettlementService : ISettlementService
                 bet.SettledAt = now;
             }
         }
+
+        // Mark market as settled/voided in the same transaction
+        market.Status = isVoided ? MarketStatus.Voided : MarketStatus.Settled;
+        if (!isVoided)
+            market.WinningOption = winningOption;
 
         await _db.SaveChangesAsync();
         await tx.CommitAsync();

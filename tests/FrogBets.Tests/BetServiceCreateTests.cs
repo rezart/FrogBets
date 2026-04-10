@@ -123,6 +123,39 @@ public class BetServiceCreateTests
         Assert.Equal(200m, updated.ReservedBalance);
     }
 
+    // ── Amount validation ─────────────────────────────────────────────────────
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(-1)]
+    [InlineData(-100)]
+    public async Task CreateBet_NonPositiveAmount_ThrowsAmountNotPositive(decimal amount)
+    {
+        await using var db = CreateDb();
+        var user = await SeedUserAsync(db, 500m);
+        var (_, market) = await SeedGameWithMarketAsync(db);
+        var svc = CreateService(db);
+
+        var ex = await Assert.ThrowsAsync<InvalidOperationException>(
+            () => svc.CreateBetAsync(user.Id, market.Id, "Team A", amount));
+
+        Assert.Equal("AMOUNT_NOT_POSITIVE", ex.Message);
+    }
+
+    [Fact]
+    public async Task CreateBet_NonPositiveAmount_DoesNotSaveBet()
+    {
+        await using var db = CreateDb();
+        var user = await SeedUserAsync(db, 500m);
+        var (_, market) = await SeedGameWithMarketAsync(db);
+        var svc = CreateService(db);
+
+        await Assert.ThrowsAsync<InvalidOperationException>(
+            () => svc.CreateBetAsync(user.Id, market.Id, "Team A", 0m));
+
+        Assert.Empty(db.Bets);
+    }
+
     // ── Market not open ───────────────────────────────────────────────────────
 
     [Theory]
