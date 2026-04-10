@@ -42,6 +42,9 @@ public class BetService : IBetService
             if (market.Game.Status != GameStatus.Scheduled)
                 throw new InvalidOperationException("GAME_ALREADY_STARTED");
 
+            // Validate creator option based on market type
+            await ValidateOptionAsync(market.Type, creatorOption);
+
             // Validate no duplicate bet by same user on same market
             var hasDuplicate = await _db.Bets.AnyAsync(b =>
                 b.MarketId == marketId &&
@@ -171,6 +174,27 @@ public class BetService : IBetService
     }
 
     // ── helpers ───────────────────────────────────────────────────────────────
+
+    private async Task ValidateOptionAsync(MarketType marketType, string option)
+    {
+        if (string.IsNullOrWhiteSpace(option))
+            throw new InvalidOperationException("INVALID_BET_OPTION");
+
+        if (marketType is MarketType.MapWinner or MarketType.SeriesWinner)
+        {
+            if (option != "TeamA" && option != "TeamB")
+                throw new InvalidOperationException("INVALID_BET_OPTION");
+        }
+        else
+        {
+            // For player-based markets, validate against known player nicknames.
+            // Strip NOT_ prefix so users can bet against a player (e.g. NOT_player1).
+            var nickname = option.StartsWith("NOT_") ? option[4..] : option;
+            var playerExists = await _db.CS2Players.AnyAsync(p => p.Nickname == nickname);
+            if (!playerExists)
+                throw new InvalidOperationException("INVALID_BET_OPTION");
+        }
+    }
 
     private static string GetOppositeOption(MarketType marketType, string creatorOption)
     {
