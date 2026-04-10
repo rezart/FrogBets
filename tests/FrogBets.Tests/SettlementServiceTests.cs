@@ -42,7 +42,7 @@ public class SettlementServiceTests
     }
 
     private static async Task<(Game game, Market market)> SeedGameAndMarketAsync(
-        FrogBetsDbContext db, MarketStatus marketStatus = MarketStatus.Settled)
+        FrogBetsDbContext db, MarketStatus marketStatus = MarketStatus.Closed)
     {
         var game = new Game
         {
@@ -61,7 +61,7 @@ public class SettlementServiceTests
             Type          = MarketType.MapWinner,
             MapNumber     = 1,
             Status        = marketStatus,
-            WinningOption = marketStatus == MarketStatus.Settled ? "TeamA" : null,
+            WinningOption = null,
         };
         game.Markets.Add(market);
         db.Games.Add(game);
@@ -294,8 +294,8 @@ public class SettlementServiceTests
             GameId        = game.Id,
             Type          = MarketType.MapWinner,
             MapNumber     = 1,
-            Status        = MarketStatus.Settled,
-            WinningOption = "TeamA",
+            Status        = MarketStatus.Closed,
+            WinningOption = null,
         };
         game.Markets.Add(market);
         db.Games.Add(game);
@@ -329,8 +329,8 @@ public class SettlementServiceTests
             GameId    = game.Id,
             Type      = MarketType.MapWinner,
             MapNumber = 1,
-            Status    = MarketStatus.Settled,
-            WinningOption = "TeamA",
+            Status    = MarketStatus.Closed,
+            WinningOption = null,
         };
         var market2 = new Market
         {
@@ -350,6 +350,77 @@ public class SettlementServiceTests
 
         var updatedGame = await db.Games.FindAsync(game.Id);
         Assert.Equal(GameStatus.InProgress, updatedGame!.Status);
+    }
+
+    // ── Market status set correctly ───────────────────────────────────────────
+
+    [Fact]
+    public async Task SettleMarket_NormalSettlement_MarketStatusIsSettled()
+    {
+        await using var db = CreateDb();
+        var creator = await SeedUserAsync(db, virtualBalance: 0m, reservedBalance: 100m);
+        var coverer = await SeedUserAsync(db, virtualBalance: 0m, reservedBalance: 100m);
+        var (_, market) = await SeedGameAndMarketAsync(db);
+        await SeedActiveBetAsync(db, market.Id, creator.Id, coverer.Id, "TeamA", 100m);
+
+        var svc = CreateService(db);
+        await svc.SettleMarketAsync(market.Id, "TeamA");
+
+        var updated = await db.Markets.FindAsync(market.Id);
+        Assert.Equal(MarketStatus.Settled, updated!.Status);
+        Assert.Equal("TeamA", updated.WinningOption);
+    }
+
+    [Fact]
+    public async Task SettleMarket_VoidedSettlement_MarketStatusIsVoided()
+    {
+        await using var db = CreateDb();
+        var creator = await SeedUserAsync(db, virtualBalance: 0m, reservedBalance: 100m);
+        var coverer = await SeedUserAsync(db, virtualBalance: 0m, reservedBalance: 100m);
+        var (_, market) = await SeedGameAndMarketAsync(db);
+        await SeedActiveBetAsync(db, market.Id, creator.Id, coverer.Id, "TeamA", 100m);
+
+        var svc = CreateService(db);
+        await svc.SettleMarketAsync(market.Id, "draw", isVoided: true);
+
+        var updated = await db.Markets.FindAsync(market.Id);
+        Assert.Equal(MarketStatus.Voided, updated!.Status);
+    }
+
+    // ── Idempotency guard ─────────────────────────────────────────────────────
+
+    [Fact]
+    public async Task SettleMarket_CalledTwice_DoesNotDoubleCreditWinner()
+    {
+        await using var db = CreateDb();
+        var creator = await SeedUserAsync(db, virtualBalance: 0m, reservedBalance: 100m);
+        var coverer = await SeedUserAsync(db, virtualBalance: 0m, reservedBalance: 100m);
+        var (_, market) = await SeedGameAndMarketAsync(db);
+        await SeedActiveBetAsync(db, market.Id, creator.Id, coverer.Id, "TeamA", 100m);
+
+        var svc = CreateService(db);
+        await svc.SettleMarketAsync(market.Id, "TeamA");
+        await svc.SettleMarketAsync(market.Id, "TeamA"); // duplicate call
+
+        var updatedCreator = await db.Users.FindAsync(creator.Id);
+        // Winner should receive exactly 200 (2x stake), not 400
+        Assert.Equal(200m, updatedCreator!.VirtualBalance);
+    }
+
+    [Fact]
+    public async Task SettleMarket_AlreadySettled_ReturnsWithoutChangingBets()
+    {
+        await using var db = CreateDb();
+        var creator = await SeedUserAsync(db, virtualBalance: 0m, reservedBalance: 100m);
+        var coverer = await SeedUserAsync(db, virtualBalance: 0m, reservedBalance: 100m);
+        var (_, market) = await SeedGameAndMarketAsync(db, MarketStatus.Settled);
+        var bet = await SeedActiveBetAsync(db, market.Id, creator.Id, coverer.Id, "TeamA", 100m);
+
+        var svc = CreateService(db);
+        await svc.SettleMarketAsync(market.Id, "TeamA"); // already settled — should be no-op
+
+        var unchanged = await db.Bets.FindAsync(bet.Id);
+        Assert.Equal(BetStatus.Active, unchanged!.Status); // bet not touched
     }
 
     // ── Unknown market ────────────────────────────────────────────────────────
